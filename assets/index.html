@@ -175,6 +175,14 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
 .pchip.strong { background: var(--accent); color: var(--chip-ink); }
 .pnote { flex-basis: 100%; color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
 .pnote.ask { color: var(--accent); font-weight: 700; }
+.slip.playing { box-shadow: 0 0 0 3px var(--accent) inset; }
+.playall { font: inherit; font-size: .8rem; color: var(--muted); background: transparent; border: 1px solid var(--rule); border-radius: 999px; padding: 3px 10px; min-height: 30px; cursor: pointer; }
+.playall:hover { color: var(--accent); border-color: var(--accent); }
+.stopall { font: inherit; font-size: .82rem; font-weight: 700; color: var(--chip-ink); background: var(--del); border: 0; border-radius: 999px; padding: 4px 12px; min-height: 32px; cursor: pointer; }
+.seqstate { font-size: .8rem; color: var(--accent); font-variant-numeric: tabular-nums; }
+.flag { font-size: .76rem; font-weight: 700; color: var(--fix); border: 1px solid var(--fix); border-radius: 6px; padding: 1px 8px; white-space: nowrap; }
+.tally .t-flag { color: var(--fix); border-color: var(--fix); cursor: pointer; }
+.tally .t-flag.on { background: color-mix(in srgb, var(--fix) 18%, transparent); }
 .slip.has-prev { background: color-mix(in srgb, var(--accent) 5%, var(--card)); }
 .saveall { font: inherit; font-size: .84rem; font-weight: 700; color: var(--chip-ink); background: var(--fix); border: 0; border-radius: 8px; padding: 3px 12px; cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
@@ -198,6 +206,8 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     <span class="unsaved" id="unsaved" hidden></span>
     <button class="saveall" id="saveAll" type="button" hidden aria-label="未保存をまとめて保存" title="未保存をまとめて保存"></button>
     <label class="only" for="onlyChanged" title="前回直した行・今回の変更・声の候補がある行だけ出す"><input type="checkbox" id="onlyChanged"> <span id="onlyIc"></span>変更・候補だけ</label>
+    <button class="stopall" id="stopAll" type="button" hidden>■ 停止</button>
+    <span class="seqstate" id="seqState" aria-live="polite" hidden></span>
     <span class="sync" id="sync" aria-live="polite">接続中…</span>
     <nav class="nav" id="nav" aria-label="シーン"></nav>
   </div>
@@ -389,6 +399,8 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     const row = el("article", { class: "slip st-" + s.st, id: "r" + n });
     const play = ibtn({ class: "play", id: "play-" + n }, "play", "聞く");
     play.onclick = () => playSrc(audioOf(l), play);
+    const playAll = el("button", { class: "playall", type: "button", title: "この行から最後まで続けて聞く", text: "▶▶ ここから通しで" });
+    playAll.onclick = () => playFrom(n);
     const verdict = el("div", { class: "verdict", role: "group", "aria-label": "判定" });
     [["ok", "採用", "seal"], ["fix", "訂正", "pen"], ["del", "削除", "trash"]].forEach(([v, lab, name]) => {
       const b = ibtn({ class: "v-" + v, "aria-pressed": String(s.st === v) }, name, lab);
@@ -402,7 +414,10 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     const chip = (sp) => { const c = el("span", { class: "who", text: nameOf(sp) }); c.style.background = COLORS[sp] || "#888"; return c; };
     const heads = [el("span", { class: "num", text: pad(n) }), chip(l.sp)];
     if (s.st === "fix" && s.sp && s.sp !== l.sp) heads.push(el("span", { class: "arrow", text: "→" }), chip(s.sp));
-    row.appendChild(el("div", { class: "head" }, heads.concat([play, verdict])));
+    // 🚩 = 前の版で直した行（review_changes.json → l.prev）。行データに flag（文字列）があればそれを出す
+    const flagText = l.flag || (l.prev ? flagOf(l.prev) : "");
+    if (flagText) heads.push(el("span", { class: "flag", title: "前の版から変わった行", text: "🚩 " + flagText }));
+    row.appendChild(el("div", { class: "head" }, heads.concat([play, playAll, verdict])));
     row.appendChild(el("div", { class: "line", text: l.text }));
     if (l.tts) row.appendChild(el("div", { class: "yomi", text: "読み（音声の元）: " + l.tts }));
     // What the previous round changed on this line, so the next round checks exactly that.
@@ -539,8 +554,46 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
   }
 
   let current = null;
+  function flagOf(p) {
+    const k = p.kinds || [];
+    if (k.indexOf("reading_only") >= 0) return "読みだけ変更";
+    const out = k.filter((x) => PREV_KINDS[x] && x !== "voice_old").map((x) => PREV_KINDS[x][1]);
+    return out.length ? out.join("・") : "前回直した";
+  }
+  // ---- ここから通しで ----
+  // Audio は 1 つを使い回す（新しく作るとスマホで 2 本目以降が自動で鳴らない）。採用した声の候補があればその声を流す。
+  // 削除にした行・音声の無い行・絞り込みで隠れている行は飛ばす。
+  let seqOn = false, seqAudio = null, seqTimer = null;
+  function stopSeq() {
+    seqOn = false; if (seqTimer) { clearTimeout(seqTimer); seqTimer = null; }
+    if (seqAudio) { seqAudio.onended = seqAudio.onerror = null; seqAudio.pause(); }
+    document.querySelectorAll(".slip.playing").forEach((r) => r.classList.remove("playing"));
+    $("stopAll").hidden = true; $("seqState").hidden = true;
+  }
+  function playFrom(n) {
+    stopSeq();
+    if (current) { current.pause(); current = null; }
+    if (!seqAudio) seqAudio = new Audio();
+    seqOn = true; $("stopAll").hidden = false;
+    let i = lines.findIndex((l) => l.n === n);
+    const next = () => { if (seqOn) seqTimer = setTimeout(step, 300); };
+    const step = () => {
+      seqTimer = null; if (!seqOn) return;
+      document.querySelectorAll(".slip.playing").forEach((r) => r.classList.remove("playing"));
+      while (i < lines.length) { const c = lines[i], r = $("r" + c.n); if (draft[c.n].st !== "del" && audioOf(c) && r && r.offsetParent !== null) break; i++; }
+      if (i >= lines.length) { stopSeq(); return; }
+      const l = lines[i]; i++;
+      const r = $("r" + l.n); r.classList.add("playing"); r.scrollIntoView({ block: "center", behavior: "smooth" });
+      $("seqState").hidden = false; $("seqState").textContent = "通しで再生中：" + pad(l.n);
+      seqAudio.onended = next; seqAudio.onerror = next;
+      seqAudio.src = audioOf(l);
+      seqAudio.play().catch(() => stopSeq());
+    };
+    step();
+  }
   function playSrc(src, btn) {
     if (!src) return;
+    stopSeq();
     if (current) { current.pause(); current = null; }
     const a = new Audio(src);
     current = a; btn.classList.add("on");
@@ -671,6 +724,14 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     const t = $("tally"); t.innerHTML = "";
     const chip = (cls, name, label, c) => { const s = el("span", { class: cls, title: label + " " + c, "aria-label": label + " " + c }, [ic(name), document.createTextNode(String(c))]); t.appendChild(s); };
     chip("t-ok", "seal", "採用", ok); chip("t-fix", "pen", "訂正", fix); chip("t-del", "trash", "削除", del); chip("t-add", "add", "追加", add);
+    const flagged = lines.filter((l) => l.flag || l.prev).length;
+    if (flagged) {
+      const on = $("onlyChanged").checked;
+      const fb = el("span", { class: "t-flag" + (on ? " on" : ""), role: "button", tabindex: "0", title: "押すと前の版から変わった行（🚩）と変更・候補だけを表示／全部表示", text: "🚩 " + flagged });
+      const flip = () => { $("onlyChanged").checked = !$("onlyChanged").checked; $("onlyChanged").onchange(); };
+      fb.onclick = flip; fb.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); flip(); } };
+      t.appendChild(fb);
+    }
     const u = $("unsaved"); u.hidden = !unsaved; u.innerHTML = ""; u.appendChild(ic("dot")); u.appendChild(document.createTextNode(String(unsaved)));
     u.title = "未保存 " + unsaved; u.setAttribute("aria-label", "未保存 " + unsaved);
     $("saveAll").hidden = !unsaved;
@@ -885,6 +946,7 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
   $("saveGeneral").appendChild(ic("save"));
   [["l-ok", "seal", "採用（はじめは全部）"], ["l-fix", "pen", "訂正"], ["l-del", "trash", "削除"], ["l-add", "add", "台詞を足す"], ["", "save", "行を保存（PC・スマホ共通）"], ["l-acc", "regen", "声の候補"], ["l-acc", "hist", "前回直した行"]]
     .forEach(([cls, name, text]) => { const i = ic(name); if (cls) i.classList.add(cls); $("legend").appendChild(el("li", {}, [i, document.createTextNode(text)])); });
+  $("stopAll").onclick = stopSeq;
   $("onlyChanged").onchange = () => { try { localStorage.setItem("daihon-mirune:only:" + ep, $("onlyChanged").checked ? "1" : "0"); } catch (e) {} renderAll(); };
   $("general").oninput = () => { generalDraft = $("general").value; paintGeneral(); summary(); };
   $("saveGeneral").onclick = saveGeneral;
