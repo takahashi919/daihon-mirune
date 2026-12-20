@@ -72,6 +72,13 @@ h2.scene small { color: var(--muted); font-family: var(--font-body); font-weight
 .play { font: inherit; font-size: .82rem; color: var(--ink); background: transparent; border: 1px solid var(--rule); border-radius: 999px; padding: 3px 12px; min-height: 30px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 .play:disabled { opacity: .4; cursor: default; }
 .play.on { border-color: var(--accent); color: var(--accent); }
+.play .lbl, .regen .lbl { white-space: nowrap; }
+.play[hidden], .t-flag[hidden], .vstate[hidden] { display: none; }
+.flag { font-size: .76rem; font-weight: 700; color: #b42318; background: #fde8e6; border: 1px solid #f3b8b1; border-radius: 6px; padding: 1px 8px; overflow-wrap: anywhere; max-width: 100%; }
+.t-flag { font: inherit; font-size: .82rem; font-weight: 700; color: #b42318; background: transparent; border: 1px solid #b42318; border-radius: 999px; padding: 2px 10px; cursor: pointer; }
+.t-flag.on { background: #fde8e6; }
+body.flagonly .slip:not(.flagged), body.flagonly .added, body.flagonly h2.scene.sc { display: none; }
+.slip.playing { outline: 2px solid var(--accent); outline-offset: 1px; }
 .verdict { margin-left: auto; display: inline-flex; border: 1px solid var(--rule); border-radius: 9px; overflow: hidden; }
 .verdict button { font: inherit; font-size: .86rem; background: transparent; color: var(--ink); border: 0; border-left: 1px solid var(--rule); padding: 4px 12px; min-width: 48px; min-height: 36px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
 .verdict button .ic { width: 1.45em; height: 1.45em; }
@@ -198,6 +205,8 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     <span class="unsaved" id="unsaved" hidden></span>
     <button class="saveall" id="saveAll" type="button" hidden aria-label="未保存をまとめて保存" title="未保存をまとめて保存"></button>
     <label class="only" for="onlyChanged" title="前回直した行・今回の変更・声の候補がある行だけ出す"><input type="checkbox" id="onlyChanged"> <span id="onlyIc"></span>変更・候補だけ</label>
+    <button class="t-flag" id="flagToggle" type="button" hidden title="押すと🚩（直した行）だけ表示／全部表示"></button>
+    <button class="play" id="stopAll" type="button" hidden>■ 通しを止める</button><span class="vstate" id="seqState" hidden></span>
     <span class="sync" id="sync" aria-live="polite">接続中…</span>
     <nav class="nav" id="nav" aria-label="シーン"></nav>
   </div>
@@ -386,9 +395,13 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
   function rowFor(l) {
     const n = l.n, s = draft[n];
     const D = () => draft[n];   // handlers always read the row's current draft, never a captured copy
-    const row = el("article", { class: "slip st-" + s.st, id: "r" + n });
+    const fl = flagOf(l);
+    const row = el("article", { class: "slip st-" + s.st + (fl ? " flagged" : ""), id: "r" + n });
     const play = ibtn({ class: "play", id: "play-" + n }, "play", "聞く");
     play.onclick = () => playSrc(audioOf(l), play);
+    const playAll = ibtn({ class: "play", id: "playall-" + n }, "play", "ここから通しで聞く", el("span", { class: "lbl", text: "ここから通しで" }));
+    playAll.disabled = !l.audio;
+    playAll.onclick = () => playFrom(n);
     const verdict = el("div", { class: "verdict", role: "group", "aria-label": "判定" });
     [["ok", "採用", "seal"], ["fix", "訂正", "pen"], ["del", "削除", "trash"]].forEach(([v, lab, name]) => {
       const b = ibtn({ class: "v-" + v, "aria-pressed": String(s.st === v) }, name, lab);
@@ -402,7 +415,8 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     const chip = (sp) => { const c = el("span", { class: "who", text: nameOf(sp) }); c.style.background = COLORS[sp] || "#888"; return c; };
     const heads = [el("span", { class: "num", text: pad(n) }), chip(l.sp)];
     if (s.st === "fix" && s.sp && s.sp !== l.sp) heads.push(el("span", { class: "arrow", text: "→" }), chip(s.sp));
-    row.appendChild(el("div", { class: "head" }, heads.concat([play, verdict])));
+    if (fl) heads.push(el("span", { class: "flag", title: "前の版から直した行", text: "🚩 " + fl }));
+    row.appendChild(el("div", { class: "head" }, heads.concat([play, playAll, verdict])));
     row.appendChild(el("div", { class: "line", text: l.text }));
     if (l.tts) row.appendChild(el("div", { class: "yomi", text: "読み（音声の元）: " + l.tts }));
     // What the previous round changed on this line, so the next round checks exactly that.
@@ -520,10 +534,10 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     let last = null;
     lines.forEach((l) => {
       const s = draft[l.n];
-      const changed = s.st !== "ok" || s.adds.length || isDirty(l.n) || !!voices[l.n] || !!l.prev;
+      const changed = s.st !== "ok" || s.adds.length || isDirty(l.n) || !!voices[l.n] || !!l.prev || !!l.flag;
       if (l.scene !== last) {
         last = l.scene;
-        if (!only) { const h = el("h2", { class: "scene", id: "sc-" + l.scene, text: l.sceneName || l.scene }); h.appendChild(el("small", { text: l.scene })); root.appendChild(h); }
+        if (!only) { const h = el("h2", { class: "scene sc", id: "sc-" + l.scene, text: l.sceneName || l.scene }); h.appendChild(el("small", { text: l.scene })); root.appendChild(h); }
       }
       if (only && !changed) return;
       root.appendChild(rowFor(l));
@@ -538,9 +552,54 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     nav.querySelectorAll("a").forEach((a) => a.onclick = (e) => { e.preventDefault(); const t = document.getElementById(a.getAttribute("href").slice(1)); if (t) t.scrollIntoView({ block: "start" }); });
   }
 
+  // 🚩: a line the previous round changed. data may carry its own label (flag); otherwise it is named from prev.kinds.
+  const FLAG_KINDS = { reading_only: "読みだけ変更", speaker: "話し手", text: "訂正", reading: "読み", voice: "声を選んだ", voice_new: "声を作り直し", added: "新規", carried: "持ち越し" };
+  function flagOf(l) {
+    if (l.flag) return String(l.flag);
+    const k = (l.prev && l.prev.kinds) || [];
+    const names = k.filter((x) => !(x === "reading" && k.indexOf("reading_only") >= 0)).map((x) => FLAG_KINDS[x]).filter(Boolean);
+    return names.length ? names.join("・") : (l.prev ? "直した行" : "");
+  }
+  function paintFlagToggle() {
+    const b = $("flagToggle"), c = lines.filter((l) => flagOf(l)).length, on = document.body.classList.contains("flagonly");
+    b.hidden = !c; b.textContent = (on ? "🚩だけ表示中 " : "🚩 ") + c; b.classList.toggle("on", on);
+  }
+
   let current = null;
+  // ---- ここから通しで ----
+  // One Audio element is reused: phones only autoplay the 2nd clip onward on the element the user already started.
+  // Deleted lines, lines without audio and rows hidden by a filter are skipped; a picked candidate plays instead of the original.
+  let seqOn = false, seqAudio = null, seqTimer = null;
+  function stopSeq() {
+    seqOn = false; if (seqTimer) { clearTimeout(seqTimer); seqTimer = null; }
+    if (seqAudio) { seqAudio.onended = seqAudio.onerror = null; seqAudio.pause(); }
+    document.querySelectorAll(".slip.playing").forEach((r) => r.classList.remove("playing"));
+    $("stopAll").hidden = true; $("seqState").hidden = true;
+  }
+  function playFrom(n) {
+    stopSeq();
+    if (current) { current.pause(); current = null; }
+    if (!seqAudio) seqAudio = new Audio();
+    seqOn = true; $("stopAll").hidden = false;
+    let i = lines.findIndex((l) => l.n === n);
+    const next = () => { if (seqOn) seqTimer = setTimeout(step, 300); };
+    const step = () => {
+      seqTimer = null; if (!seqOn) return;
+      document.querySelectorAll(".slip.playing").forEach((r) => r.classList.remove("playing"));
+      while (i < lines.length) { const c = lines[i], r = $("r" + c.n); if (draft[c.n].st !== "del" && audioOf(c) && r && r.offsetParent !== null) break; i++; }
+      if (i >= lines.length) { stopSeq(); return; }
+      const l = lines[i]; i++;
+      const r = $("r" + l.n); r.classList.add("playing"); r.scrollIntoView({ block: "center", behavior: "smooth" });
+      $("seqState").hidden = false; $("seqState").textContent = "通しで再生中：" + pad(l.n);
+      seqAudio.onended = next; seqAudio.onerror = next;
+      seqAudio.src = audioOf(l);
+      seqAudio.play().catch(() => stopSeq());
+    };
+    step();
+  }
   function playSrc(src, btn) {
     if (!src) return;
+    stopSeq();
     if (current) { current.pause(); current = null; }
     const a = new Audio(src);
     current = a; btn.classList.add("on");
@@ -615,7 +674,7 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     const v = liveVoice(n), src = audioOf(l);
     b.disabled = !src;
     const label = !src ? "音声なし" : v && v.pick ? "聞く（候補 " + v.pick + "）" : "聞く";
-    b.innerHTML = ""; b.appendChild(ic("play")); if (src && v && v.pick) b.appendChild(el("span", { class: "badge", text: String(v.pick) }));
+    b.innerHTML = ""; b.appendChild(ic("play")); b.appendChild(el("span", { class: "lbl", text: !src ? "音声なし" : v && v.pick ? "聞く（候補 " + v.pick + "）" : "聞く" }));
     b.title = label; b.setAttribute("aria-label", label);
   }
   function paintVoice(n) {
@@ -624,7 +683,7 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     box.innerHTML = ""; slot.innerHTML = "";
     const v = voices[n], live = liveVoice(n), armed = armedRegen === n;
     const label = armed ? "もう一度押すと作り直します" : live ? "声の候補を作り直す" : v && v.status === "requested" ? "声の候補を依頼し直す" : "声の候補を作る";
-    const btn = ibtn({ class: "regen" + (armed ? " armed" : ""), id: "regen-" + n }, "regen", label, armed ? document.createTextNode("もう一度") : null);
+    const btn = ibtn({ class: "regen" + (armed ? " armed" : ""), id: "regen-" + n }, "regen", label, el("span", { class: "lbl", text: armed ? "もう一度" : live ? "作り直す（3つ）" : "声の候補（3つ）" }));
     if (!db) { btn.disabled = true; btn.title = "この表示では使えません（保存できる表示で開いてください）"; }
     btn.onclick = () => requestVoice(n);
     slot.appendChild(btn);
@@ -671,6 +730,7 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     const t = $("tally"); t.innerHTML = "";
     const chip = (cls, name, label, c) => { const s = el("span", { class: cls, title: label + " " + c, "aria-label": label + " " + c }, [ic(name), document.createTextNode(String(c))]); t.appendChild(s); };
     chip("t-ok", "seal", "採用", ok); chip("t-fix", "pen", "訂正", fix); chip("t-del", "trash", "削除", del); chip("t-add", "add", "追加", add);
+    paintFlagToggle();
     const u = $("unsaved"); u.hidden = !unsaved; u.innerHTML = ""; u.appendChild(ic("dot")); u.appendChild(document.createTextNode(String(unsaved)));
     u.title = "未保存 " + unsaved; u.setAttribute("aria-label", "未保存 " + unsaved);
     $("saveAll").hidden = !unsaved;
@@ -724,6 +784,7 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
   }
   async function openEpisode(id) {
     unsubs.forEach((u) => { try { u(); } catch (e) {} }); unsubs = [];
+    stopSeq(); document.body.classList.remove("flagonly");
     ep = id; $("rows").innerHTML = '<div class="empty">台詞を読み込んでいます…</div>';
     try {
       const r = await fetch("data/" + id + ".json", { cache: "no-store" });
@@ -737,7 +798,7 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
     if (!db) loadLocal();
     // An episode made from a previous round opens on its changed lines; the viewer's own choice per episode wins.
     let only = null; try { only = localStorage.getItem("daihon-mirune:only:" + ep); } catch (e) {}
-    $("onlyChanged").checked = only === null ? lines.some((l) => l.prev) : only === "1";
+    $("onlyChanged").checked = only === null ? lines.some((l) => l.prev || l.flag) : only === "1";
     renderNav(); renderAll();
     $("general").value = generalDraft; paintGeneral();
     if (!db) return;
@@ -883,8 +944,10 @@ pre#out { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; mar
   $("onlyIc").replaceWith(ic("filter"));
   $("saveAll").appendChild(ic("save")); $("saveAll").appendChild(document.createTextNode("まとめて"));
   $("saveGeneral").appendChild(ic("save"));
-  [["l-ok", "seal", "採用（はじめは全部）"], ["l-fix", "pen", "訂正"], ["l-del", "trash", "削除"], ["l-add", "add", "台詞を足す"], ["", "save", "行を保存（PC・スマホ共通）"], ["l-acc", "regen", "声の候補"], ["l-acc", "hist", "前回直した行"]]
+  [["l-ok", "seal", "採用（はじめは全部）"], ["l-fix", "pen", "訂正"], ["l-del", "trash", "削除"], ["l-add", "add", "台詞を足す"], ["", "save", "行を保存（PC・スマホ共通）"], ["l-acc", "regen", "声の候補"], ["l-acc", "hist", "前回直した行（🚩）"]]
     .forEach(([cls, name, text]) => { const i = ic(name); if (cls) i.classList.add(cls); $("legend").appendChild(el("li", {}, [i, document.createTextNode(text)])); });
+  $("flagToggle").onclick = () => { document.body.classList.toggle("flagonly"); paintFlagToggle(); };
+  $("stopAll").onclick = stopSeq;
   $("onlyChanged").onchange = () => { try { localStorage.setItem("daihon-mirune:only:" + ep, $("onlyChanged").checked ? "1" : "0"); } catch (e) {} renderAll(); };
   $("general").oninput = () => { generalDraft = $("general").value; paintGeneral(); summary(); };
   $("saveGeneral").onclick = saveGeneral;

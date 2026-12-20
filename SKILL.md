@@ -70,6 +70,7 @@ python3 .claude/skills/daihon-mirune/scripts/build_check_page.py \
 - 公開は **既存の URL へ** 上書き: Artifact publish に `url`・`file_path` = `output/daihon-mirune/index.html`・
   `files` = 今回の `data/<id>.json`・`data/index.json`・`audio/<id>/*.mp3`。送らなかった前の回のファイルは残る
 - 新しくページを作る時だけ `capabilities: {"db": {}}` を付ける（上書きでは省く。付いたまま残る）
+- 🚩 は前の版で直した行（`review_changes.json` の `prev`）にページが自動で付ける。文字を自分で決めたい行は telops に `"flag": "訂正"` などを書く（data の `flag` がそのまま 🚩 の横に出る）
 - オーナーには `<URL>#<id>` を渡す
 
 ## 2. 結果を読む
