@@ -181,6 +181,9 @@ def main() -> int:
                 "text": t.get("text", ""), "tts": t.get("tts_text") or "", "audio": audio}
         if str(n) in prev:
             line["prev"] = {"kinds": prev[str(n)].get("kinds", []), "note": prev[str(n)].get("note", "")}
+        # 🚩 の文字を自分で決めたい行は telops に "flag"（例 "訂正"・"新規"・"声を作り直し"）。無ければページが prev から付ける
+        if t.get("flag"):
+            line["flag"] = str(t["flag"])
         lines.append(line)
 
     (site / "data" / f"{ep_id}.json").write_text(
